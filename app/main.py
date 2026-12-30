@@ -1,12 +1,16 @@
-from fastapi import FastAPI
+from dataclasses import replace
+
+from dotenv import load_dotenv
+from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
 from app.agent import Agent
 from app.logging_utils import configure_logging
-from app.provider import ModelFallbackError
+from app.provider import ModelFallbackError, ModelFallbackProvider
 
 
 logger = configure_logging()
+load_dotenv()
 app = FastAPI(title="Nodi Bank Customer Support Agent")
 agent = Agent()
 
@@ -36,16 +40,24 @@ def chat(request: ChatRequest):
 
 @app.post("/fallback-demo")
 def fallback_demo():
-    primary = agent.provider.primary
-    secondary = agent.provider.secondary
-    primary.api_key = ""
-    secondary.api_key = ""
+    if not agent.provider.secondary.api_key:
+        raise HTTPException(
+            status_code=503,
+            detail="Set GEMINI_API_KEY (or SECONDARY_MODEL_API_KEY) to run the fallback demo.",
+        )
+    demo_provider = ModelFallbackProvider(
+        primary=replace(agent.provider.primary, name="invalid-model-to-demonstrate-fallback"),
+        secondary=agent.provider.secondary,
+    )
     try:
-        agent.provider.complete([{"role": "user", "content": "health check"}])
+        content = demo_provider.complete([
+            {"role": "user", "content": "Reply exactly: Gemini fallback succeeded."}
+        ])
     except ModelFallbackError as exc:
-        return {
-            "primary_attempted": True,
-            "secondary_attempted": True,
-            "result": "fallback_was_exercised",
-            "error": str(exc),
-        }
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return {
+        "primary_model": "invalid-model-to-demonstrate-fallback",
+        "secondary_model": demo_provider.last_used_model,
+        "fallback_used": demo_provider.fallback_used,
+        "answer": content,
+    }

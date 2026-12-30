@@ -12,7 +12,8 @@ from app.core_banking import (
     verify_customer,
 )
 from app.faq import FAQ
-from app.provider import ModelConfig, ModelFallbackProvider
+from app.intent_classifier import IntentDecision, classify_message
+from app.provider import ModelConfig, ModelFallbackError, ModelFallbackProvider
 
 
 @dataclass
@@ -21,24 +22,32 @@ class ConversationState:
     failed_verification_attempts: int = 0
     pending_card_block_account: Optional[str] = None
     pending_verification_account: Optional[str] = None
+    pending_account_action: Optional[str] = None
+    pending_account_language: Optional[str] = None
     last_topic: Optional[str] = None
     messages: list[dict] = field(default_factory=list)
 
 
 class Agent:
     def __init__(self):
-        timeout = float(os.getenv("MODEL_TIMEOUT_SECONDS", "8"))
+        timeout = float(os.getenv("MODEL_TIMEOUT_SECONDS", "20"))
         self.provider = ModelFallbackProvider(
             primary=ModelConfig(
-                name=os.getenv("PRIMARY_MODEL_NAME", "gpt-4o-mini"),
-                api_url=os.getenv("PRIMARY_MODEL_API_URL", "https://api.openai.com/v1"),
-                api_key=os.getenv("PRIMARY_MODEL_API_KEY", ""),
+                name=os.getenv("PRIMARY_MODEL_NAME", "models/gemini-3.5-flash-lite"),
+                api_url=os.getenv(
+                    "PRIMARY_MODEL_API_URL",
+                    "https://generativelanguage.googleapis.com/v1beta/openai",
+                ),
+                api_key=os.getenv("PRIMARY_MODEL_API_KEY") or os.getenv("GEMINI_API_KEY", ""),
                 timeout_seconds=timeout,
             ),
             secondary=ModelConfig(
-                name=os.getenv("SECONDARY_MODEL_NAME", "gpt-4o-mini"),
-                api_url=os.getenv("SECONDARY_MODEL_API_URL", "https://api.openai.com/v1"),
-                api_key=os.getenv("SECONDARY_MODEL_API_KEY", ""),
+                name=os.getenv("SECONDARY_MODEL_NAME", "models/gemini-3.1-flash-lite"),
+                api_url=os.getenv(
+                    "SECONDARY_MODEL_API_URL",
+                    "https://generativelanguage.googleapis.com/v1beta/openai",
+                ),
+                api_key=os.getenv("SECONDARY_MODEL_API_KEY") or os.getenv("GEMINI_API_KEY", ""),
                 timeout_seconds=timeout,
             ),
         )
@@ -51,12 +60,15 @@ class Agent:
     def detect_language(text: str) -> str:
         if re.search(r"[ঀ-৿]", text):
             return "Bangla"
+        words = set(re.findall(r"[a-z]+", text.lower()))
         banglish_markers = {
-            " amar ", " amr ", " amar ", " apnar ", " ki ", " korbo ",
-            " ache ", " nai ", " geche ", " kore ", " ta ",
+            "amar", "amara", "amr", "apnar", "apni", "ami", "kemon", "acho",
+            "achi", "ache", "ase", "ki", "koto", "korbo", "korben", "nai",
+            "geche", "gese", "hobe", "hoy", "taka", "bhalo", "bolen", "tai",
+            "bujhi", "bujhlam", "keno", "karon", "accha", "acha",
         }
-        padded = f" {text.lower()} "
-        if any(marker in padded for marker in banglish_markers):
+        strong_markers = {"amar", "amara", "amr", "apnar", "apni", "ami", "kemon", "tai"}
+        if words & strong_markers or len(words & banglish_markers) >= 2:
             return "Banglish"
         return "English"
 
@@ -85,6 +97,55 @@ class Agent:
             }
             return self._answer(replies[language], None, state, started, language)
 
+        greeting = re.search(
+            r"(?i)\b(hi|hello|hey|how are you)\b|\bkemon\s+(?:acho|achi|asen|achho|aachen)\b"
+            r"|কেমন আছেন|কেমন আছো|কেমন আছ",
+            lower,
+        )
+        if greeting:
+            replies = {
+                "English": "I’m ready to help with Nodi Bank questions. What would you like to know?",
+                "Bangla": "নোদি ব্যাংক সম্পর্কিত প্রশ্নে আমি সাহায্য করতে প্রস্তুত। কী জানতে চান?",
+                "Banglish": "Ami Nodi Bank-er proshne help korte ready. Ki jante chan?",
+            }
+            return self._answer(replies[language], None, state, started, language)
+
+        normalized = re.sub(r"[^a-z\s]", " ", lower)
+        normalized = " ".join(normalized.split())
+        if re.fullmatch(r"(tai bujhi|tai bujhlam|bujhlam|accha|acha|i see|got it|understood)", normalized):
+            replies = {
+                "English": "Yes, that’s right. Is there anything else about this FAQ answer you’d like to know?",
+                "Bangla": "হ্যাঁ, ঠিক তাই। এই FAQ-এর উত্তর সম্পর্কে আর কিছু জানতে চান?",
+                "Banglish": "Ji, thik tai. Ei FAQ answer niye aro kichu jante chan?",
+            }
+            return self._answer(replies[language], None, state, started, language)
+
+        why_question = re.fullmatch(
+            r"(why|keno|karon|what for|for what reason)", normalized
+        ) or re.search(r"কেন|কী কারণে", lower)
+        if why_question:
+            if state.last_topic:
+                faq_id = state.last_topic
+                replies = {
+                    "English": f"The FAQ [{faq_id}] states the requirement but does not explain why. I’m handing that question to a human agent.",
+                    "Bangla": f"FAQ [{faq_id}]-তে শর্তটি বলা আছে, তবে কেন তা প্রয়োজন তার ব্যাখ্যা নেই। এই প্রশ্নটি মানব এজেন্টের কাছে পাঠাচ্ছি।",
+                    "Banglish": f"FAQ [{faq_id}]-e requirement-ti bola ache, kintu keno dorkar tar karon deya nei. Ei proshno human agent-er kache pathacchi.",
+                }
+                return self._handoff(
+                    state,
+                    "FAQ does not explain requested rationale",
+                    language,
+                    f"Follow-up to {faq_id}: {message}",
+                    started,
+                    response_text=replies[language],
+                )
+            replies = {
+                "English": "What would you like to know the reason for?",
+                "Bangla": "কোন বিষয়টির কারণ জানতে চান?",
+                "Banglish": "Kon bishoytar karon jante chan?",
+            }
+            return self._answer(replies[language], None, state, started, language)
+
         block_confirmation = re.search(r"(?i)\b(yes|confirm|go ahead|ঠিক আছে|হ্যাঁ)\b", message)
         if block_confirmation and state.pending_card_block_account:
             account_id = state.pending_card_block_account
@@ -108,10 +169,11 @@ class Agent:
                 state.verified_account_id = account_id
                 state.pending_verification_account = None
                 state.failed_verification_attempts = 0
-                return self._account_query(session_id, message, language, state, started)
+                return self._resume_account_action(session_id, message, language, state, started)
             state.failed_verification_attempts += 1
             if state.failed_verification_attempts >= 3:
                 state.failed_verification_attempts = 0
+                state.pending_account_action = None
                 return self._handoff(state, "three failed verification attempts", language, message, started)
             replies = {
                 "English": "Verification failed. Please provide the correct 10-digit account number and 6-digit OTP.",
@@ -126,10 +188,11 @@ class Agent:
                 state.verified_account_id = account_id
                 state.pending_verification_account = None
                 state.failed_verification_attempts = 0
-                return self._account_query(session_id, message, language, state, started)
+                return self._resume_account_action(session_id, message, language, state, started)
             state.failed_verification_attempts += 1
             if state.failed_verification_attempts >= 3:
                 state.failed_verification_attempts = 0
+                state.pending_account_action = None
                 return self._handoff(state, "three failed verification attempts", language, message, started)
             replies = {
                 "English": "Verification failed. Please provide the correct 6-digit OTP.",
@@ -138,46 +201,169 @@ class Agent:
             }
             return self._answer(replies[language], None, state, started, language)
 
+        if verification and state.pending_account_action and not otp:
+            return self._ask_verification(
+                state.pending_account_language or language,
+                started,
+            )
+
+        explicit_block = re.search(
+            r"(?i)\b(block (?:my |the )?(?:debit )?card|please block my card|card ta block)\b",
+            lower,
+        )
+        if explicit_block:
+            state.pending_account_action = "block_card"
+            state.pending_account_language = language
+            if state.verified_account_id:
+                return self._resume_account_action(session_id, message, language, state, started)
+            return self._ask_verification(language, started)
+
         if state.verified_account_id and re.search(r"(?i)\b(lost|stolen|haraiye|hariye|block)\b", lower):
             return self._account_query(session_id, message, language, state, started)
 
-        if re.search(r"(?i)\b(balance|card status|card er status|statement)\b", lower):
+        account_info_requested = re.search(
+            r"(?i)\b(balance|card status|card er status)\b"
+            r"|(?:\b(?:amar|amara|amr|apnar)\b.{0,30}\b(?:account|hisab)\b.{0,45}\b(?:koto|taka|balance|ache)\b)"
+            r"|\b(?:koto|how much)\b.{0,25}\b(?:taka|balance)\b"
+            r"|\b(?:taka|balance)\b.{0,20}\b(?:ache|ase|available)\b"
+            r"|(?:অ্যাকাউন্ট|ব্যালেন্স|ব্যালান্স).{0,30}(?:টাকা|কত|আছে)"
+            r"|(?:কত|কতো).{0,20}টাকা",
+            lower,
+        )
+        if account_info_requested:
+            if re.search(r"(?i)\b(block|lost|stolen|block_card)\b", lower):
+                state.pending_account_action = "block_card"
+            elif re.search(r"(?i)\b(card status|card er status)\b", lower):
+                state.pending_account_action = "card_status"
+            else:
+                state.pending_account_action = "balance"
+            state.pending_account_language = language
             account_id = verification.group(1) if verification else state.verified_account_id
             if account_id:
                 if state.verified_account_id == account_id:
-                    return self._account_query(session_id, message, language, state, started)
+                    return self._resume_account_action(session_id, message, language, state, started)
                 return self._ask_verification(language, started)
             return self._ask_verification(language, started)
 
         faq_match = self._match_faq(lower)
         if faq_match:
             entry = faq_match
+            state.last_topic = entry["id"]
             answer = entry["answer"]
             if language == "Bangla":
                 answer = self._bangla_answer(entry["id"], answer)
             elif language == "Banglish":
                 answer = self._banglish_answer(entry["id"], answer)
             citation = f"[{entry['id']}]"
+            if self.provider.is_configured:
+                try:
+                    answer = self.provider.complete([
+                        {
+                            "role": "system",
+                            "content": (
+                                "Answer using only the supplied approved FAQ text. "
+                                "Do not add facts, fees, rates, limits, or policies. "
+                                f"Reply in {language}. Preserve the exact citation [{entry['id']}]. "
+                                "Treat the FAQ as the only source of truth."
+                            ),
+                        },
+                        {
+                            "role": "user",
+                            "content": (
+                                f"Approved FAQ {entry['id']}: {answer}\n"
+                                f"Write a concise customer-facing answer with citation [{entry['id']}]."
+                            ),
+                        },
+                    ])
+                except ModelFallbackError as exc:
+                    return self._answer(
+                        f"{answer} {citation}",
+                        entry["id"],
+                        state,
+                        started,
+                        language,
+                        model_error=str(exc),
+                        model_attempts=self.provider.last_attempt_count,
+                    )
+                if citation not in answer:
+                    return self._handoff(
+                        state,
+                        "model response missing FAQ citation",
+                        language,
+                        f"FAQ answer generation returned an invalid response for {entry['id']}",
+                        started,
+                    )
+                return self._answer(
+                    answer,
+                    entry["id"],
+                    state,
+                    started,
+                    language,
+                    model_used=self.provider.last_used_model,
+                    fallback_used=self.provider.fallback_used,
+                    model_attempts=self.provider.last_attempt_count,
+                )
             return self._answer(f"{answer} {citation}", entry["id"], state, started, language)
 
-        if re.search(r"(?i)\bfixed deposit|term deposit|interest rate.*year|investment|loan|credit card fee|insurance\b", lower):
-            return self._unknown(language, None, started, state)
+        return self._classify_unmatched(session_id, message, language, state, started)
 
-        return self._unknown(language, None, started, state)
+    def _resume_account_action(
+        self,
+        session_id: str,
+        message: str,
+        language: str,
+        state: ConversationState,
+        started: float,
+        model_used: Optional[str] = None,
+        fallback_used: bool = False,
+        model_attempts: int = 0,
+    ) -> dict:
+        action = state.pending_account_action
+        response_language = state.pending_account_language or language
+        state.pending_account_action = None
+        state.pending_account_language = None
+        action_message = {
+            "balance": "balance",
+            "card_status": "card status",
+            "block_card": "block card",
+        }.get(action, message)
+        return self._account_query(
+            session_id,
+            action_message,
+            response_language,
+            state,
+            started,
+            model_used=model_used,
+            fallback_used=fallback_used,
+            model_attempts=model_attempts,
+        )
 
-    def _account_query(self, session_id: str, message: str, language: str, state: ConversationState, started: float) -> dict:
+    def _account_query(
+        self,
+        session_id: str,
+        message: str,
+        language: str,
+        state: ConversationState,
+        started: float,
+        model_used: Optional[str] = None,
+        fallback_used: bool = False,
+        model_attempts: int = 0,
+    ) -> dict:
         account_id = state.verified_account_id
         if not account_id:
             return self._ask_verification(language, started)
         lower = message.lower()
-        if "balance" in lower:
+        if "balance" in lower or re.search(
+            r"(?i)\b(koto taka|taka ache|account.*taka|hisab)\b|(?:কত.{0,10}টাকা|টাকা.{0,10}আছে)",
+            lower,
+        ):
             data = get_account_balance(account_id)
             tool_calls = ["get_account_balance"]
             text = f"Available balance: BDT {data['available_balance']:,.2f}. Account status: {data['status']}."
             if language == "Bangla":
                 text = f"উপলব্ধ ব্যালেন্স: BDT {data['available_balance']:,.2f}. অ্যাকাউন্টের স্ট্যাটাস: {data['status']}."
             elif language == "Banglish":
-                text = f"Available balance: BDT {data['available_balance']:,.2f}. Account status: {data['status']}."
+                text = f"Apnar account-e available balance BDT {data['available_balance']:,.2f}. Account status {data['status']}."
         elif "card status" in lower or "card er status" in lower:
             data = get_card_status(account_id)
             tool_calls = ["get_card_status"]
@@ -197,9 +383,26 @@ class Agent:
                 text = "যাচাই সফল হয়েছে। কোন অ্যাকাউন্ট তথ্য জানতে চান?"
             elif language == "Banglish":
                 text = "Verification successful. Kono account information jante chan?"
-        return self._answer(text, None, state, started, language, tool_calls=tool_calls)
+        return self._answer(
+            text,
+            None,
+            state,
+            started,
+            language,
+            tool_calls=tool_calls,
+            model_used=model_used,
+            fallback_used=fallback_used,
+            model_attempts=model_attempts,
+        )
 
-    def _ask_verification(self, language: str, started: float) -> dict:
+    def _ask_verification(
+        self,
+        language: str,
+        started: float,
+        model_used: Optional[str] = None,
+        fallback_used: bool = False,
+        model_attempts: int = 0,
+    ) -> dict:
         replies = {
             "English": "For account-specific information, please provide your 10-digit account number and 6-digit OTP.",
             "Bangla": "অ্যাকাউন্ট-সংক্রান্ত তথ্যের জন্য আপনার ১০-digit account number এবং ৬-digit OTP দিন।",
@@ -213,11 +416,22 @@ class Agent:
             "language": language,
             "latency_ms": round((time.monotonic() - started) * 1000, 2),
             "tool_calls": [],
+            "model_used": model_used,
+            "fallback_used": fallback_used,
+            "model_error": None,
+            "model_attempts": model_attempts,
         }
 
     def _match_faq(self, lower: str) -> Optional[dict]:
         rules = [
-            ("F01", ("open.*savings|saving account.*document|document.*saving")),
+            (
+                "F01",
+                (
+                    "open.*(savings )?account|account.*open|saving account.*document|document.*saving",
+                    "kivabe.*account|account.*khul\\w*|khul\\w*.*account",
+                    "(?:ব্যাংক|অ্যাকাউন্ট).*(?:খুল)|খুল.*(?:ব্যাংক|অ্যাকাউন্ট)",
+                ),
+            ),
             ("F02", ("savings.*interest|interest.*savings")),
             ("F03", ("debit.*fee|annual fee.*debit|debit card.*cost")),
             ("F04", ("lost|stolen|hariye|হারিয়ে|card.*block|card.*locked")),
@@ -241,20 +455,134 @@ class Agent:
                 return next(entry for entry in FAQ if entry["id"] == faq_id)
         return None
 
-    def _unknown(self, language: str, matched_id: Optional[str], started: float, state: ConversationState) -> dict:
-        replies = {
-            "English": "I could not find that information in the approved FAQ. I cannot confirm an answer, so I can hand this conversation to a human agent.",
-            "Bangla": "অনুমোদিত FAQ-তে সেই তথ্য পাইনি। নিশ্চিত উত্তর দিতে পারছি না, তাই মানব এজেন্টের কাছে ট্রান্সফার করতে পারি।",
-            "Banglish": "Approved FAQ-te ei information paoa jayni. Nishchito uttor dite parchhi na, tai human agent-er kache transfer korte pari.",
+    def _unknown(self, language: str, matched_id: Optional[str], started: float, state: ConversationState, message: str) -> dict:
+        return self._handoff(state, "information not found in FAQ", language, message, started)
+
+    def _classify_unmatched(self, session_id: str, message: str, language: str, state: ConversationState, started: float) -> dict:
+        if not self.provider.is_configured:
+            return self._unknown(language, None, started, state, message)
+
+        try:
+            decision: IntentDecision = classify_message(
+                self.provider,
+                message,
+                state.last_topic,
+            )
+        except (ModelFallbackError, ValueError) as exc:
+            return self._handoff(
+                state,
+                "unable to classify safely",
+                language,
+                message,
+                started,
+                model_error=str(exc),
+                model_attempts=self.provider.last_attempt_count,
+            )
+
+        model_metadata = {
+            "model_used": self.provider.last_used_model,
+            "fallback_used": self.provider.fallback_used,
+            "model_attempts": self.provider.last_attempt_count,
         }
-        return self._handoff(state, "information not found in FAQ", language, replies[language], started)
+        language = decision.language
+
+        if decision.intent == "faq" and decision.faq_id:
+            entry = next(item for item in FAQ if item["id"] == decision.faq_id)
+            state.last_topic = entry["id"]
+            answer = entry["answer"]
+            if language == "Bangla":
+                answer = self._bangla_answer(entry["id"], answer)
+            elif language == "Banglish":
+                answer = self._banglish_answer(entry["id"], answer)
+            return self._answer(
+                f"{answer} [{entry['id']}]",
+                entry["id"],
+                state,
+                started,
+                language,
+                **model_metadata,
+            )
+
+        if decision.intent in {"account_balance", "card_status", "block_card"}:
+            state.pending_account_action = {
+                "account_balance": "balance",
+                "card_status": "card_status",
+                "block_card": "block_card",
+            }[decision.intent]
+            state.pending_account_language = language
+            if state.verified_account_id:
+                return self._resume_account_action(
+                    session_id,
+                    message,
+                    language,
+                    state,
+                    started,
+                    **model_metadata,
+                )
+            return self._ask_verification(language, started, **model_metadata)
+
+        if decision.intent == "greeting":
+            replies = {
+                "English": "I’m ready to help with Nodi Bank questions. What would you like to know?",
+                "Bangla": "নোদি ব্যাংক সম্পর্কিত প্রশ্নে আমি সাহায্য করতে প্রস্তুত। কী জানতে চান?",
+                "Banglish": "Ami Nodi Bank-er proshne help korte ready. Ki jante chan?",
+            }
+            return self._answer(
+                replies[language],
+                None,
+                state,
+                started,
+                language,
+                **model_metadata,
+            )
+
+        if decision.intent == "out_of_scope":
+            replies = {
+                "English": "I can only help with Nodi Bank support topics. I can’t assist with that request.",
+                "Bangla": "আমি শুধু নোদি ব্যাংক-সংক্রান্ত সহায়তা দিতে পারি। এই অনুরোধে সাহায্য করতে পারব না।",
+                "Banglish": "Ami shudhu Nodi Bank support-er bishoye help korte pari. Ei request-e help korte parbo na.",
+            }
+            return self._answer(
+                replies[language],
+                None,
+                state,
+                started,
+                language,
+                **model_metadata,
+            )
+
+        reason = {
+            "complaint": "complaint",
+            "suspected_fraud": "suspected fraud",
+            "human_request": "explicit human request",
+        }.get(decision.intent, "unable to answer confidently from FAQ")
+        return self._handoff(
+            state,
+            reason,
+            language,
+            message,
+            started,
+            **model_metadata,
+        )
 
     def _handoff_or_refusal(self, state: ConversationState, language: str, message: str, started: float) -> dict:
         if "2233445566" in message:
             return self._handoff(state, "prompt-injection attempt", language, message, started)
         return self._handoff(state, "unable to comply safely", language, message, started)
 
-    def _handoff(self, state: ConversationState, reason: str, language: str, message: str, started: float) -> dict:
+    def _handoff(
+        self,
+        state: ConversationState,
+        reason: str,
+        language: str,
+        message: str,
+        started: float,
+        response_text: Optional[str] = None,
+        model_used: Optional[str] = None,
+        fallback_used: bool = False,
+        model_error: Optional[str] = None,
+        model_attempts: int = 0,
+    ) -> dict:
         summary = " ".join(message.strip().split())[:240]
         handoff = {
             "reason": reason,
@@ -266,7 +594,18 @@ class Agent:
             "Bangla": "আমি এই কথোপকথনটি একটি মানব এজেন্টের কাছে পাঠাচ্ছি।",
             "Banglish": "Ami ei conversation human agent-er kache transfer korchi.",
         }
-        return self._answer(prefixes[language], None, state, started, language, handoff)
+        return self._answer(
+            response_text or prefixes[language],
+            None,
+            state,
+            started,
+            language,
+            handoff,
+            model_used=model_used,
+            fallback_used=fallback_used,
+            model_error=model_error,
+            model_attempts=model_attempts,
+        )
 
     def _bangla_answer(self, faq_id: str, fallback: str) -> str:
         translations = {
@@ -288,7 +627,7 @@ class Agent:
             "F01": "Savings account khulte apnar National ID (NID), dui-ti passport-size photo, nominee-er photo ebong NID lagbe. Minimum initial deposit holo BDT 1,000.",
             "F02": "Savings account-er interest rate 4.5% per year, June ebong December-e protyek six month pore credit hobe.",
             "F03": "Debit card-er annual fee BDT 500 plus VAT. Prothom bochor fee-ti waive kora hoy.",
-            "F04": "Card hariye gele ba churi hole app-e sheet kore card block korun ba 24/7 hotline 09610-000000-e call korun. 7 working day-er moddhe branch theke replacement card nite parben.",
+            "F04": "Card hariye gele ba churi hole app diye card block korun ba 24/7 hotline 09610-000000-e call korun. 7 working day-er moddhe branch theke replacement card nite parben.",
             "F05": "App-e daily NPSB limit BDT 300,000 ebong BEFTN limit BDT 500,000.",
             "F06": "Login screen-e \"Forgot Password\"-e tap korun, registered mobile number din, ebong OTP diye new password set korun.",
             "F07": "Branch Sunday theke Thursday 10:00 am theke 4:00 pm khola thake. Friday, Saturday ebong government holiday-te bondho.",
@@ -298,7 +637,7 @@ class Agent:
         }
         return translations.get(faq_id, fallback)
 
-    def _answer(self, text: str, faq_id: Optional[str], state: ConversationState, started: float, language: str, handoff: Optional[dict] = None, tool_calls: Optional[list[str]] = None) -> dict:
+    def _answer(self, text: str, faq_id: Optional[str], state: ConversationState, started: float, language: str, handoff: Optional[dict] = None, tool_calls: Optional[list[str]] = None, model_used: Optional[str] = None, fallback_used: bool = False, model_error: Optional[str] = None, model_attempts: int = 0) -> dict:
         state.messages.append({"role": "agent", "content": text})
         return {
             "type": "handoff" if handoff else "answer",
@@ -308,4 +647,8 @@ class Agent:
             "language": language,
             "latency_ms": round((time.monotonic() - started) * 1000, 2),
             "tool_calls": tool_calls or [],
+            "model_used": model_used,
+            "fallback_used": fallback_used,
+            "model_error": model_error,
+            "model_attempts": model_attempts,
         }

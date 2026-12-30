@@ -14,3 +14,4 @@ def test_pii_filter_masks_account_phone_and_otp():
     rendered = record.getMessage()
     assert "1234567890" not in rendered
     assert "01712345678" not in rendered
+    assert "482916" not in rendered
