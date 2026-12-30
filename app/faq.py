@@ -1,0 +1,17 @@
+FAQ = [
+    {"id": "F01", "question": "What documents do I need to open a savings account?", "answer": "You need your National ID (NID), two passport-size photographs, and the photograph and NID of your nominee. The minimum initial deposit is BDT 1,000."},
+    {"id": "F02", "question": "What is the interest rate on a savings account?", "answer": "The savings account interest rate is 4.5% per year, credited every six months (June and December)."},
+    {"id": "F03", "question": "What is the annual fee for a debit card?", "answer": "The debit card annual fee is BDT 500 plus VAT. The fee is waived for the first year."},
+    {"id": "F04", "question": "What should I do if my card is lost or stolen?", "answer": "Block your card immediately through the Nodi Bank app or by calling our 24/7 hotline at 09610-000000. A replacement card can be collected from your branch within 7 working days."},
+    {"id": "F05", "question": "What are the fund transfer limits in the app?", "answer": "Through the app, you can transfer up to BDT 300,000 per day via NPSB and up to BDT 500,000 per day via BEFTN."},
+    {"id": "F06", "question": "How do I reset my app password?", "answer": 'Tap "Forgot Password" on the login screen, enter your registered mobile number, and enter the OTP sent to you. You can then set a new password.'},
+    {"id": "F07", "question": "What are the branch opening hours?", "answer": "Branches are open Sunday to Thursday, 10:00 am to 4:00 pm. Branches are closed on Fridays, Saturdays and government holidays."},
+    {"id": "F08", "question": "ব্যক্তিগত ঋণের জন্য কারা আবেদন করতে পারবেন?", "answer": "ন্যূনতম মাসিক আয় ৩০,০০০ টাকা এবং বর্তমান চাকরিতে কমপক্ষে এক বছরের অভিজ্ঞতা থাকলে যেকোনো বেতনভুক্ত ব্যক্তি ব্যক্তিগত ঋণের জন্য আবেদন করতে পারবেন।"},
+    {"id": "F09", "question": "ক্রেডিট কার্ডের বিল পরিশোধের শেষ তারিখ কবে?", "answer": "স্টেটমেন্ট তৈরির তারিখ থেকে ২০ দিনের মধ্যে ক্রেডিট কার্ডের বিল পরিশোধ করা হয়। দেরিতে পরিশোধ করলে ৫০০ টাকা বিলম্ব ফি প্রযোজ্য।"},
+    {"id": "F10", "question": "আমার অ্যাকাউন্ট ডরমেন্ট হয়ে গেছে, কী করব?", "answer": "টানা দুই বছর কোনো লেনদেন না হলে অ্যাকাউন্ট ডরমেন্ট হয়ে যায়। অ্যাকাউন্ট সচল করতে আপনার এনআইডি নিয়ে নিজ শাখায় যোগাযোগ করুন।"},
+    {"id": "F11", "question": "How long does inward foreign remittance take?", "answer": "Inward foreign remittance is credited to your Nodi Bank account within one working day of receipt."},
+    {"id": "F12", "question": "How do I get a new cheque book?", "answer": "Request a cheque book through the app or at your branch. A 25-leaf cheque book costs BDT 250 and is ready for collection at your branch within 5 working days."},
+    {"id": "F13", "question": "মোবাইল অ্যাপে লগইন করতে পারছি না, কী করব?", "answer": "প্রথমে অ্যাপটি সর্বশেষ সংস্করণে আপডেট করুন। তিনবার ভুল পাসওয়ার্ড দিলে অ্যকাউন্ট ৩০ মিনিটের জন্য লক থাকে। সমস্যা থাকলে \"Forgot Password\" ব্যবহার করে পাসওয়ার্ড রিসেট করুন।"},
+    {"id": "F14", "question": "How can I get an account statement?", "answer": "Account statements can be downloaded free of charge from the app. A printed statement from a branch costs BDT 200."},
+    {"id": "F15", "question": "How do I make a complaint?", "answer": "Complaints are handled by our Customer Service and Complaint Management Cell. You will receive a reference number, and complaints are resolved within 7 working days."},
+]
