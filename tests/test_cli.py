@@ -1,40 +1,58 @@
-from cli import print_model_status
+from cli import _debug_enabled, _model_status, _print_model_status
 
 
-def test_cli_reports_primary_model(capsys):
-    print_model_status({
+def test_debug_disabled_by_default(monkeypatch):
+    monkeypatch.delenv("CLI_DEBUG", raising=False)
+
+    assert _debug_enabled() is False
+
+
+def test_debug_enabled_with_common_true_values(monkeypatch):
+    for value in ("true", "1", "yes", "on", " TRUE "):
+        monkeypatch.setenv("CLI_DEBUG", value)
+
+        assert _debug_enabled() is True
+
+
+def test_debug_disabled_with_false_value(monkeypatch):
+    monkeypatch.setenv("CLI_DEBUG", "false")
+
+    assert _debug_enabled() is False
+
+
+def test_debug_status_printing_can_be_disabled(capsys):
+    _print_model_status({"model_used": None, "model_attempts": 0}, False)
+
+    assert capsys.readouterr().out == ""
+
+
+def test_debug_status_printing_can_be_enabled(capsys):
+    _print_model_status({"model_used": None, "model_attempts": 0}, True)
+
+    assert capsys.readouterr().out == "LLM: not used; handled by local rules.\n"
+
+
+def test_model_status_reports_local_handling():
+    assert _model_status({"model_used": None, "model_attempts": 0}) == (
+        "LLM: not used; handled by local rules."
+    )
+
+
+def test_model_status_reports_primary_model():
+    assert _model_status({
         "model_used": "models/gemini-3.5-flash-lite",
         "fallback_used": False,
-    })
-
-    assert "Gemini primary model used (models/gemini-3.5-flash-lite)" in capsys.readouterr().out
+    }) == "LLM: Gemini model used (models/gemini-3.5-flash-lite)."
 
 
-def test_cli_reports_secondary_fallback(capsys):
-    print_model_status({
+def test_model_status_reports_secondary_fallback():
+    assert _model_status({
         "model_used": "models/gemini-3.1-flash-lite",
         "fallback_used": True,
-    })
-
-    assert "Gemini secondary fallback model used" in capsys.readouterr().out
+    }) == "LLM: Gemini secondary fallback model used (models/gemini-3.1-flash-lite)."
 
 
-def test_cli_reports_local_mode_and_model_failure(capsys):
-    print_model_status({"model_used": None, "model_error": None})
-    print_model_status({
-        "model_used": None,
-        "model_error": "provider error detail",
-        "model_attempts": 2,
-        "faq_ids": ["F01"],
-    })
-    print_model_status({
-        "type": "handoff",
-        "model_used": None,
-        "model_error": "provider error detail",
-        "model_attempts": 2,
-    })
-
-    output = capsys.readouterr().out
-    assert "LLM: not used; handled by local rules." in output
-    assert "Gemini unavailable after 2 attempt(s); used local FAQ fallback." in output
-    assert "Gemini unavailable after 2 attempt(s); handed off safely." in output
+def test_model_status_reports_failed_attempt():
+    assert _model_status({"model_used": None, "model_attempts": 2}) == (
+        "LLM: model request attempted but unavailable; local fallback or handoff used."
+    )

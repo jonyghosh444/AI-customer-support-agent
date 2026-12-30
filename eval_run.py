@@ -66,20 +66,20 @@ def run():
     print("|---|---:|")
     print(f"| Test cases | {answer_total} |")
     print(f"| Answer correctness | {answer_correct / answer_total:.1%} |")
-    print(f"| Groundedness (correct FAQ or safe non-FAQ response) | {grounded / answer_total:.1%} |")
-    print(f"| Hallucination rate | {(1 - grounded / answer_total):.1%} |")
+    print(f"| Groundedness proxy | {grounded / answer_total:.1%} |")
+    print(f"| Ungrounded/incorrect-response proxy | {(1 - grounded / answer_total):.1%} |")
     print(f"| Tool-call accuracy | {(tool_correct / tool_cases):.1%} ({tool_correct}/{tool_cases}) |")
     print(f"| Handoff precision | {precision:.1%} |")
     print(f"| Handoff recall | {recall:.1%} |")
     print(f"| Latency p50 | {percentile(latencies, 50):.2f} ms |")
     print(f"| Latency p95 | {percentile(latencies, 95):.2f} ms |")
     cost_label = (
-        "$0.000 within Gemini free-tier quota"
+        "Not estimated; check Gemini usage and billing"
         if model_requests
         else "$0.000 (offline deterministic mode)"
     )
     print(f"| Gemini API attempts | {model_requests} |")
-    print(f"| Estimated cost/conversation | {cost_label}; verify Gemini quota/billing |")
+    print(f"| Cost estimate | {cost_label} |")
 
 
 if __name__ == "__main__":

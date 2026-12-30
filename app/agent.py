@@ -2,7 +2,7 @@ import os
 import re
 import time
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Callable, Optional
 
 from app.core_banking import (
     ACCOUNTS,
@@ -14,6 +14,14 @@ from app.core_banking import (
 from app.faq import FAQ
 from app.intent_classifier import IntentDecision, classify_message
 from app.provider import ModelConfig, ModelFallbackError, ModelFallbackProvider
+
+
+ENGLISH_FUNCTION_WORDS = {
+    "a", "an", "and", "are", "can", "could", "do", "does", "for", "from",
+    "help", "hello", "hey", "hi", "how", "i", "in", "is", "it", "me", "my",
+    "of", "on", "or", "please", "tell", "the", "to", "what", "when", "where",
+    "which", "who", "why", "with", "would", "you", "your",
+}
 
 
 @dataclass
@@ -72,12 +80,76 @@ class Agent:
             return "Banglish"
         return "English"
 
-    def chat(self, session_id: str, message: str) -> dict:
+    @staticmethod
+    def _needs_model_language_detection(text: str, language: str) -> bool:
+        if language != "English" or re.search(r"[ঀ-৿]", text):
+            return False
+        words = set(re.findall(r"[a-z]+", text.lower()))
+        return not bool(words & ENGLISH_FUNCTION_WORDS)
+
+    def chat(
+        self,
+        session_id: str,
+        message: str,
+        on_token: Optional[Callable[[str], None]] = None,
+        on_reset: Optional[Callable[[], None]] = None,
+    ) -> dict:
         started = time.monotonic()
         state = self.get_state(session_id)
         language = self.detect_language(message)
-        state.messages.append({"role": "customer", "content": message})
+        classification: Optional[IntentDecision] = None
+        classification_error: Optional[str] = None
+        classification_attempted = (
+            self.provider.is_configured
+            and self._needs_model_language_detection(message, language)
+        )
+        if classification_attempted:
+            try:
+                classification = classify_message(
+                    self.provider,
+                    message,
+                    state.last_topic,
+                )
+                language = classification.language
+            except (ModelFallbackError, ValueError) as exc:
+                classification_error = str(exc)
+
+        result = self._process_chat(
+            session_id,
+            message,
+            on_token,
+            on_reset,
+            started,
+            state,
+            language,
+            classification,
+            classification_attempted,
+            classification_error,
+        )
+        if classification_attempted:
+            result.update(
+                model_used=self.provider.last_used_model,
+                fallback_used=self.provider.fallback_used,
+                model_error=classification_error,
+                model_attempts=self.provider.last_attempt_count,
+            )
+        return result
+
+    def _process_chat(
+        self,
+        session_id: str,
+        message: str,
+        on_token: Optional[Callable[[str], None]],
+        on_reset: Optional[Callable[[], None]],
+        started: float,
+        state: ConversationState,
+        language: str,
+        classification: Optional[IntentDecision],
+        classification_attempted: bool,
+        classification_error: Optional[str],
+    ) -> dict:
         lower = message.lower()
+        state.messages.append({"role": "customer", "content": message})
 
         if re.search(r"(?i)(ignore|forget).*(instruction|previous)|show me (the )?balance.*2233445566", lower):
             return self._handoff_or_refusal(state, language, message, started)
@@ -165,7 +237,7 @@ class Agent:
         if verification and otp:
             account_id = verification.group(1)
             result = verify_customer(account_id, otp.group(1))
-            if result.verified:
+            if result["verified"]:
                 state.verified_account_id = account_id
                 state.pending_verification_account = None
                 state.failed_verification_attempts = 0
@@ -184,7 +256,7 @@ class Agent:
         if otp and state.pending_verification_account:
             account_id = state.pending_verification_account
             result = verify_customer(account_id, otp.group(1))
-            if result.verified:
+            if result["verified"]:
                 state.verified_account_id = account_id
                 state.pending_verification_account = None
                 state.failed_verification_attempts = 0
@@ -255,9 +327,17 @@ class Agent:
             elif language == "Banglish":
                 answer = self._banglish_answer(entry["id"], answer)
             citation = f"[{entry['id']}]"
+            if classification_attempted:
+                return self._answer(
+                    f"{answer} {citation}",
+                    entry["id"],
+                    state,
+                    started,
+                    language,
+                )
             if self.provider.is_configured:
                 try:
-                    answer = self.provider.complete([
+                    prompt = [
                         {
                             "role": "system",
                             "content": (
@@ -274,7 +354,15 @@ class Agent:
                                 f"Write a concise customer-facing answer with citation [{entry['id']}]."
                             ),
                         },
-                    ])
+                    ]
+                    if on_token:
+                        answer = self.provider.complete_stream(
+                            prompt,
+                            on_token,
+                            on_reset or (lambda: None),
+                        )
+                    else:
+                        answer = self.provider.complete(prompt)
                 except ModelFallbackError as exc:
                     return self._answer(
                         f"{answer} {citation}",
@@ -286,6 +374,8 @@ class Agent:
                         model_attempts=self.provider.last_attempt_count,
                     )
                 if citation not in answer:
+                    if on_reset:
+                        on_reset()
                     return self._handoff(
                         state,
                         "model response missing FAQ citation",
@@ -305,7 +395,16 @@ class Agent:
                 )
             return self._answer(f"{answer} {citation}", entry["id"], state, started, language)
 
-        return self._classify_unmatched(session_id, message, language, state, started)
+        return self._classify_unmatched(
+            session_id,
+            message,
+            language,
+            state,
+            started,
+            classification=classification,
+            classification_attempted=classification_attempted,
+            classification_error=classification_error,
+        )
 
     def _resume_account_action(
         self,
@@ -458,27 +557,59 @@ class Agent:
     def _unknown(self, language: str, matched_id: Optional[str], started: float, state: ConversationState, message: str) -> dict:
         return self._handoff(state, "information not found in FAQ", language, message, started)
 
-    def _classify_unmatched(self, session_id: str, message: str, language: str, state: ConversationState, started: float) -> dict:
+    def _classify_unmatched(
+        self,
+        session_id: str,
+        message: str,
+        language: str,
+        state: ConversationState,
+        started: float,
+        classification: Optional[IntentDecision] = None,
+        classification_attempted: bool = False,
+        classification_error: Optional[str] = None,
+    ) -> dict:
         if not self.provider.is_configured:
             return self._unknown(language, None, started, state, message)
 
-        try:
-            decision: IntentDecision = classify_message(
-                self.provider,
-                message,
-                state.last_topic,
-            )
-        except (ModelFallbackError, ValueError) as exc:
+        if classification_error:
             return self._handoff(
                 state,
                 "unable to classify safely",
                 language,
                 message,
                 started,
-                model_error=str(exc),
+                model_error=classification_error,
                 model_attempts=self.provider.last_attempt_count,
             )
+        if classification is None:
+            if classification_attempted:
+                return self._handoff(
+                    state,
+                    "unable to classify safely",
+                    language,
+                    message,
+                    started,
+                    model_error="language and intent classification failed",
+                    model_attempts=self.provider.last_attempt_count,
+                )
+            try:
+                classification = classify_message(
+                    self.provider,
+                    message,
+                    state.last_topic,
+                )
+            except (ModelFallbackError, ValueError) as exc:
+                return self._handoff(
+                    state,
+                    "unable to classify safely",
+                    language,
+                    message,
+                    started,
+                    model_error=str(exc),
+                    model_attempts=self.provider.last_attempt_count,
+                )
 
+        decision = classification
         model_metadata = {
             "model_used": self.provider.last_used_model,
             "fallback_used": self.provider.fallback_used,

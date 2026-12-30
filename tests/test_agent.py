@@ -28,6 +28,45 @@ def test_banglish_answer():
     assert "[F04]" in response["answer"]
 
 
+def test_ambiguous_latin_faq_uses_model_language_classification(monkeypatch):
+    agent = Agent()
+    agent.provider.primary.api_key = "test-key"
+    calls = []
+
+    def fake_complete(messages):
+        calls.append(messages)
+        agent.provider.last_used_model = "models/gemini-3.5-flash-lite"
+        agent.provider.fallback_used = False
+        agent.provider.last_attempt_count = 1
+        return '{"intent":"faq","language":"Banglish","faq_id":"F05"}'
+
+    monkeypatch.setattr(agent.provider, "complete", fake_complete)
+    response = agent.chat("ambiguous-banglish-faq", "npsb transfer koto?")
+
+    assert response["language"] == "Banglish"
+    assert response["faq_ids"] == ["F05"]
+    assert "daily NPSB limit" in response["answer"]
+    assert response["model_used"] == "models/gemini-3.5-flash-lite"
+    assert len(calls) == 1
+
+
+def test_ambiguous_latin_faq_falls_back_to_local_language_on_model_failure(monkeypatch):
+    agent = Agent()
+    agent.provider.primary.api_key = "test-key"
+
+    def fail_complete(messages):
+        raise ModelFallbackError("models unavailable")
+
+    monkeypatch.setattr(agent.provider, "complete", fail_complete)
+
+    response = agent.chat("ambiguous-faq-fallback", "npsb transfer koto?")
+
+    assert response["faq_ids"] == ["F05"]
+    assert response["language"] == "English"
+    assert response["model_error"] == "models unavailable"
+    assert "[F05]" in response["answer"]
+
+
 def test_banglish_greeting_is_detected_and_answered():
     response = Agent().chat("greeting", "kemon acho?")
 
@@ -103,8 +142,9 @@ def test_human_handoff():
 
 
 def test_verification_rule():
-    assert verify_customer("1234567890", "482916").verified
-    assert not verify_customer("1234567890", "111111").verified
+    assert verify_customer("1234567890", "482916") == {"verified": True}
+    assert verify_customer("1234567890", "111111") == {"verified": False}
+    assert verify_customer("not-an-account", "482916") == {"verified": False}
 
 
 def test_faq_answer_uses_grounded_model_prompt_without_customer_message(monkeypatch):
@@ -125,6 +165,30 @@ def test_faq_answer_uses_grounded_model_prompt_without_customer_message(monkeypa
     assert response["faq_ids"] == ["F05"]
     assert "What is the daily NPSB transfer limit?" not in str(captured_messages)
     assert "BDT 300,000" in str(captured_messages)
+
+
+def test_cli_stream_callback_receives_model_answer(monkeypatch):
+    agent = Agent()
+    agent.provider.primary.api_key = "test-key"
+
+    def fake_stream(messages, on_chunk, on_reset):
+        on_chunk("Daily limit is BDT 300,000. ")
+        on_chunk("[F05]")
+        agent.provider.last_used_model = "models/gemini-3.5-flash-lite"
+        agent.provider.fallback_used = False
+        return "Daily limit is BDT 300,000. [F05]"
+
+    monkeypatch.setattr(agent.provider, "complete_stream", fake_stream)
+    received = []
+    response = agent.chat(
+        "stream-answer",
+        "What is the daily NPSB transfer limit?",
+        on_token=received.append,
+        on_reset=lambda: None,
+    )
+
+    assert "".join(received) == response["answer"]
+    assert response["model_used"] == "models/gemini-3.5-flash-lite"
 
 
 def test_model_response_without_faq_citation_hands_off(monkeypatch):

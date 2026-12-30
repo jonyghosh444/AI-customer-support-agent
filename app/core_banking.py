@@ -1,6 +1,3 @@
-from dataclasses import dataclass
-
-
 ACCOUNTS = {
     "1234567890": {
         "holder": "Rahim Uddin",
@@ -29,16 +26,11 @@ ACCOUNTS = {
 }
 
 
-@dataclass(frozen=True)
-class VerificationResult:
-    verified: bool
-
-
-def verify_customer(account_id: str, otp: str) -> VerificationResult:
+def verify_customer(account_id: str, otp: str) -> dict[str, bool]:
     account_id = "".join(ch for ch in account_id if ch.isdigit())
     if len(account_id) != 10 or account_id not in ACCOUNTS:
-        return VerificationResult(verified=False)
-    return VerificationResult(verified=otp == "482916")
+        return {"verified": False}
+    return {"verified": otp == "482916"}
 
 
 def get_account_balance(account_id: str) -> dict:

@@ -96,3 +96,76 @@ def test_unexpected_success_response_reports_shape(monkeypatch):
 
     with pytest.raises(ModelFallbackError, match="unexpected response format.*candidates"):
         provider.complete([{"role": "user", "content": "test"}])
+
+
+class FakeStreamingResponse:
+    def __init__(self, lines, error=None):
+        self.lines = lines
+        self.error = error
+        self.is_error = False
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        return False
+
+    def iter_lines(self):
+        yield from self.lines
+        if self.error:
+            raise self.error
+
+
+def sse_chunk(text):
+    import json
+
+    return f'data: {json.dumps({"choices": [{"delta": {"content": text}}]})}'
+
+
+def test_streaming_resets_partial_primary_before_secondary_fallback(monkeypatch):
+    responses = iter([
+        FakeStreamingResponse([sse_chunk("partial primary")], httpx.ReadTimeout("timed out")),
+        FakeStreamingResponse([sse_chunk("complete secondary"), "data: [DONE]"]),
+    ])
+    monkeypatch.setattr("app.provider.httpx.stream", lambda *args, **kwargs: next(responses))
+    provider = make_provider()
+    events = []
+
+    result = provider.complete_stream(
+        [{"role": "user", "content": "test"}],
+        lambda chunk: events.append(("chunk", chunk)),
+        lambda: events.append(("reset", "")),
+    )
+
+    assert result == "complete secondary"
+    assert events == [
+        ("chunk", "partial primary"),
+        ("reset", ""),
+        ("chunk", "complete secondary"),
+    ]
+    assert provider.last_used_model == "gemini-4-hydrogen"
+    assert provider.fallback_used is True
+
+
+def test_streaming_primary_success_returns_incremental_chunks(monkeypatch):
+    response = FakeStreamingResponse([
+        sse_chunk("First "),
+        sse_chunk("answer [F05]"),
+        "data: [DONE]",
+    ])
+    monkeypatch.setattr("app.provider.httpx.stream", lambda *args, **kwargs: response)
+    provider = make_provider()
+    chunks = []
+    resets = []
+
+    result = provider.complete_stream(
+        [{"role": "user", "content": "test"}],
+        chunks.append,
+        lambda: resets.append(True),
+    )
+
+    assert result == "First answer [F05]"
+    assert chunks == ["First ", "answer [F05]"]
+    assert resets == []
+    assert provider.last_used_model == "gemini-helium"
+    assert provider.fallback_used is False
